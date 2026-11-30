@@ -56,3 +56,85 @@
         --data "${PAYLOAD}" >/dev/null \
         && echo "Slack notification sent." \
         || echo "WARNING: Slack notification failed (non-fatal)."
+
+# Scheduled scan failures. Set SLACK_WEBHOOK_URL and a GITLAB_TOKEN with read_api access.
+# Override SECURITY_SCAN_JOB_PATTERN if scanner job names do not match the default.
+.slack-daily-scan-failure-notify:
+  stage: "Notify"
+  image: python:3.12-alpine
+  allow_failure: true
+  dependencies: []
+  before_script: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TYPE == "security-scan"'
+      when: on_failure
+    - when: never
+  script:
+    - |
+      python3 - <<'PY'
+      import json, os, re, sys
+      from urllib.request import Request, urlopen
+
+      env = os.environ
+      api = f"{env['CI_API_V4_URL'].rstrip('/')}/projects/{env['CI_PROJECT_ID']}"
+      token = env.get("GITLAB_TOKEN", "")
+      pattern = re.compile(env.get("SECURITY_SCAN_JOB_PATTERN", r"owasp|trivy|dependency[-_ ]?check|vulnerability|security.*scan"), re.I)
+
+      def get(url):
+          with urlopen(Request(url, headers={"PRIVATE-TOKEN": token}), timeout=30) as response:
+              return response.read().decode("utf-8", errors="replace"), response.headers
+
+      def clean(value):
+          return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", " ")
+
+      messages, errors = [], []
+      try:
+          if not token:
+              raise ValueError("GITLAB_TOKEN is not configured")
+          page, seen, jobs = "1", set(), []
+          while page:
+              if page in seen:
+                  raise ValueError("GitLab returned a repeated jobs page")
+              seen.add(page)
+              body, headers = get(f"{api}/pipelines/{env['CI_PIPELINE_ID']}/jobs?per_page=100&page={page}")
+              jobs.extend(json.loads(body))
+              page = headers.get("X-Next-Page", "")
+          for job in jobs:
+              if job["status"] != "failed" or not pattern.search(job["name"]):
+                  continue
+              details = {}
+              try:
+                  trace, _ = get(f"{api}/jobs/{job['id']}/trace")
+                  trace = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", trace)
+                  branch = env["CI_COMMIT_REF_NAME"]
+                  for line in trace.splitlines():
+                      checkout = re.search(r"Switched to (?:a new )?branch '([^']+)'", line)
+                      if checkout:
+                          branch = checkout.group(1)
+                      ids = re.findall(r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}|AVD-[A-Z]+-(?:\d{4}-)?\d+)\b", line, re.I)
+                      if ids:
+                          details.setdefault(branch, set()).update(x.upper() for x in ids)
+                      if re.search(r"NvdApiException|Failed to update the NVD|Error updating the NVD|NVD Returned Status Code|Connection (?:timed out|refused)|SocketTimeoutException|UnknownHostException|no such host", line, re.I):
+                          details.setdefault(branch, set()).add("NVD, network or DNS error reported")
+              except (OSError, ValueError) as error:
+                  errors.append(f"Could not read the trace for {job['name']}: {type(error).__name__}")
+              reason = "; ".join(f"{clean(branch)}: {clean(', '.join(sorted(values)[:10]))}" for branch, values in details.items())
+              reason = reason or "Cause and affected scan branch not identified; inspect the job log and artifacts."
+              messages.append(f"*{clean(job['name'])}* failed (GitLab reason: {clean(job.get('failure_reason') or 'unknown')})\nReported findings or errors by scanned branch: {reason}\n<{job['web_url']}|Open GitLab job>")
+      except (OSError, ValueError, KeyError, TypeError) as error:
+          errors.append(f"Could not retrieve scan job statuses: {type(error).__name__}: {error}")
+      if messages or errors:
+          text = (f":rotating_light: *Daily security scan failure or notification error*\n"
+                  f"Project: {clean(env['CI_PROJECT_PATH'])}\nPipeline branch: {clean(env['CI_COMMIT_REF_NAME'])}\n"
+                  f"<{env['CI_PIPELINE_URL']}|Open GitLab pipeline>\n\n"
+                  + "\n\n".join(messages + [clean(error) for error in errors]))
+          request = Request(env["SLACK_WEBHOOK_URL"], data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"})
+          with urlopen(request, timeout=30) as response:
+              if response.read().decode().strip() != "ok":
+                  raise RuntimeError("Slack did not accept the notification")
+      else:
+          print("No failed security scan jobs matched SECURITY_SCAN_JOB_PATTERN.")
+      if errors:
+          print("\n".join(errors), file=sys.stderr)
+          sys.exit(1)
+      PY
