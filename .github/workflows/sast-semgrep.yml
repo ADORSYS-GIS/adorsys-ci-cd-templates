@@ -30,13 +30,18 @@ jobs:
       - name: Setup reviewdog
         uses: reviewdog/action-setup@d8edfce3dd5e1ec6978745e801f9c50b5ef80252 # v1.4.0
         with:
-          reviewdog_version: v0.21.2
+          reviewdog_version: v0.21.3
       - name: Report findings (reviewdog)
         if: ${{ !cancelled() }}
         env:
           REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
-          SARIF="${{ inputs.working-directory }}/semgrep.sarif"
+          SARIF="$WORKING_DIRECTORY/semgrep.sarif"
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "::error::jq is required to validate the Semgrep SARIF report. Install jq on the runner."
+            exit 1
+          fi
           if [ ! -s "$SARIF" ] || ! jq -e '
             .version == "2.1.0" and
             (.runs | type == "array" and length > 0 and all(.[];
@@ -63,34 +68,9 @@ jobs:
             FAIL_LEVEL="error"
           fi
           echo "::group::reviewdog ($REPORTER, fail-level=$FAIL_LEVEL)"
-          # reviewdog exits 1 both when it finds issues at/above fail-level AND
-          # when it fails to post results to GitHub (transient 404/500 from the
-          # check-runs API). Retry posting on the transient API errors so the
-          # findings actually get reported. Fail the job on real findings and
-          # when the results still cannot be posted after the retries.
-          set +e
-          RC=1
-          for attempt in 1 2 3; do
-            cat "$SARIF" | reviewdog -f=sarif -name="semgrep" \
-              -reporter="$REPORTER" -filter-mode=file -fail-level="$FAIL_LEVEL" 2>&1 | tee /tmp/reviewdog.log
-            RC=${PIPESTATUS[1]}
-            if [ $RC -eq 0 ]; then
-              break
-            fi
-            # Real finding - retrying won't change it, fail immediately.
-            if grep -qE "found at least one issue" /tmp/reviewdog.log; then
-              break
-            fi
-            echo "::warning::reviewdog posting failed (attempt $attempt/3); retrying..."
-            sleep 5
-          done
-          set -e
-          if [ $RC -ne 0 ]; then
-            if grep -qE "found at least one issue" /tmp/reviewdog.log; then
-              echo "::error::reviewdog found issues at or above fail-level"
-              exit $RC
-            fi
-            echo "::error::reviewdog could not post results after retries (GitHub API error)."
-            exit "$RC"
-          fi
+          # Fail the job on findings at or above fail-level and when reviewdog
+          # cannot publish the results. reviewdog v0.21.3 retries a 404 while
+          # updating the check run.
+          reviewdog -f=sarif -name="semgrep" \
+            -reporter="$REPORTER" -filter-mode=file -fail-level="$FAIL_LEVEL" < "$SARIF"
           echo "::endgroup::"
