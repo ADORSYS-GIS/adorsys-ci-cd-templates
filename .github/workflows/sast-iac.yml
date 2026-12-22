@@ -83,10 +83,11 @@ jobs:
           else
             REPORTER="github-check"
           fi
-          # Report findings from files the PR touches. On develop, main, and
-          # master, SARIF errors fail the findings gate. Checkov can report all
-          # failed checks as errors when severity metadata is unavailable.
-          if [ "${{ github.base_ref != 'develop' && github.base_ref != 'main' && github.base_ref != 'master' && github.ref_name != 'develop' && github.ref_name != 'main' && github.ref_name != 'master' }}" = "true" ]; then
+          # Report findings from files the PR touches. On develop, main,
+          # master, and release/**, SARIF errors fail the findings gate.
+          # Checkov can report all failed checks as errors when severity
+          # metadata is unavailable.
+          if [ "${{ github.base_ref != 'develop' && github.base_ref != 'main' && github.base_ref != 'master' && github.ref_name != 'develop' && github.ref_name != 'main' && github.ref_name != 'master' && !startsWith(github.base_ref, 'release/') && !startsWith(github.ref_name, 'release/') }}" = "true" ]; then
             FAIL_LEVEL="none"
           else
             FAIL_LEVEL="error"

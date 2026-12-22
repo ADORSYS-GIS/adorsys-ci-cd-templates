@@ -197,6 +197,11 @@ findings that surface when the file is modified; on feature branches it runs wit
 `-fail-level=none` (advisory annotations only). A scanner crash is still reported as a
 step failure regardless of findings.
 
+The GitHub Semgrep and Checkov workflows (`sast-semgrep.yml` and `sast-iac.yml`) also
+enforce that threshold on `release/**` branches and on pull requests targeting them.
+They fail when the scanner does not produce a usable SARIF report, and when reviewdog
+cannot publish the results.
+
 ## Optional deeper analysis
 
 The reusable workflows favour scanners that run without per-project configuration. For
