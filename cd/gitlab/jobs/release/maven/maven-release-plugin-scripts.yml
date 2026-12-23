@@ -164,7 +164,8 @@
           echo "ERROR: Develop releases must run from a branch matching ${DEVELOP_BRANCH_REGEX_BASH}. Got ${SOURCE_BRANCH}."
           exit 1
         fi
-        RELEASE_MAJOR="${RELEASE_VERSION%%.*}"
+        RELEASE_MAJOR="${RELEASE_VERSION#v2-}"
+        RELEASE_MAJOR="${RELEASE_MAJOR%%.*}"
         if ! echo "$RELEASE_MAJOR" | grep -Eq '^[0-9]+$'; then
           echo "ERROR: Could not parse major version from RELEASE_VERSION=${RELEASE_VERSION}."
           exit 1
