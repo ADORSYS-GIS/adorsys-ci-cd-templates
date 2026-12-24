@@ -186,9 +186,11 @@ artifact.
 
 ## Gating
 
-Scans run with `continue-on-error` on feature branches (GitHub) and `allow_failure`
-advisory behavior on non-protected branches, so they do not block pull requests/merge
-requests, and fail on protected branches (`develop`, `main`, `master`).
+Most GitHub security scans run with `continue-on-error` on feature branches, and GitLab
+jobs use `allow_failure` on non-protected branches, so they do not block pull
+requests/merge requests. They fail on protected branches (`develop`, `main`, `master`).
+The GitHub Checkov workflow (`sast-iac.yml`) does not use `continue-on-error`, so a
+Checkov scan failure fails the job on every branch.
 
 On GitHub, reviewdog also enforces **severity gating**: on protected branches it runs
 with `-fail-level=error`, so the CI check fails if the scanner reports a High/Critical
@@ -196,6 +198,20 @@ finding (SARIF severity `error`) in a file the PR touches, including pre-existin
 findings that surface when the file is modified; on feature branches it runs with
 `-fail-level=none` (advisory annotations only). A scanner crash is still reported as a
 step failure regardless of findings.
+
+The GitHub Semgrep and Checkov workflows (`sast-semgrep.yml` and `sast-iac.yml`) also
+enforce that threshold on `release/**` branches and on pull requests targeting them.
+The Java, JavaScript/TypeScript, and Rust SAST workflows call `sast-semgrep.yml`, so
+their Semgrep scans follow that workflow. The Rust workflow's Clippy job, the Go,
+Python, ShellCheck, and PowerShell SAST workflows, and the `security-*` workflows still
+treat only `develop`, `main`, and `master` as protected.
+
+Semgrep and Checkov require `jq` on the runner to validate their SARIF reports. They
+fail on every branch when the scanner does not produce a usable SARIF report, and when
+reviewdog cannot publish the results. Both use reviewdog v0.21.3 and call it directly,
+so a publishing failure that remains after reviewdog's built-in retry fails the job.
+The Go, Python, ShellCheck, and PowerShell SAST workflows still use reviewdog v0.21.2
+and treat a reviewdog publishing failure as advisory after retries.
 
 ## Optional deeper analysis
 
